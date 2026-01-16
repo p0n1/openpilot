@@ -7,6 +7,7 @@ import struct
 import subprocess
 import time
 from collections.abc import Generator
+from pathlib import Path
 
 import requests
 
@@ -257,8 +258,30 @@ def flash_partition(target_slot_number: int, partition: dict, cloudlog, standalo
       out.write(partition['hash_raw'].lower().encode())
 
 
+def get_device_type() -> str:
+  with open("/sys/firmware/devicetree/base/model") as f:
+    model = f.read().strip('\x00')
+  return model.split("comma ")[-1]
+
+
+def restore_partitions(partitions: list[dict]) -> list[dict]:
+  if get_device_type() != "tici":
+    return partitions
+
+  agnos_tici_path = Path(__file__).with_name("agnos_tici.json")
+  try:
+    tici_partitions = json.loads(agnos_tici_path.read_text())
+  except (FileNotFoundError, json.JSONDecodeError) as e:
+    print(f"Warning: Could not load TICI partition data from {agnos_tici_path}. Error: {e}")
+    return partitions
+
+  partitions_to_keep = {p["name"]: p for p in tici_partitions if p.get("name") in {"abl", "boot"}}
+  return [partitions_to_keep.get(p.get("name"), p) for p in partitions]
+
+
 def swap(manifest_path: str, target_slot_number: int, cloudlog) -> None:
   update = json.load(open(manifest_path))
+  update = restore_partitions(update)
   for partition in update:
     if not partition.get('full_check', False):
       clear_partition_hash(target_slot_number, partition)
@@ -274,6 +297,7 @@ def swap(manifest_path: str, target_slot_number: int, cloudlog) -> None:
 
 def flash_agnos_update(manifest_path: str, target_slot_number: int, cloudlog, standalone=False) -> None:
   update = json.load(open(manifest_path))
+  update = restore_partitions(update)
 
   cloudlog.info(f"Target slot {target_slot_number}")
 
@@ -303,6 +327,7 @@ def flash_agnos_update(manifest_path: str, target_slot_number: int, cloudlog, st
 
 def verify_agnos_update(manifest_path: str, target_slot_number: int) -> bool:
   update = json.load(open(manifest_path))
+  update = restore_partitions(update)
   return all(verify_partition(target_slot_number, partition) for partition in update)
 
 
